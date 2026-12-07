@@ -1,0 +1,94 @@
+rules_version = '2';
+
+// LoopLane Firestore Security Rules (Phase 2 — ready for Firebase deployment)
+// Keep private student IDs, emails, and verification documents strictly restricted.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isModerator() {
+      return isSignedIn() && request.auth.token.moderator == true;
+    }
+
+    // Public-safe profile fields vs owner/moderator write access
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(userId);
+      allow update: if isOwner(userId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['verificationStatus', 'isSuspended'])
+        || isModerator();
+      allow delete: if false;
+    }
+
+    // Marketplace listings
+    match /listings/{listingId} {
+      allow read: if true;
+      allow create: if isSignedIn()
+        && request.resource.data.sellerId == request.auth.uid
+        && request.resource.data.price is number
+        && request.resource.data.price > 0
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 3
+        && request.resource.data.title.size() <= 120;
+      allow update: if isSignedIn()
+        && (resource.data.sellerId == request.auth.uid || isModerator())
+        && request.resource.data.price is number
+        && request.resource.data.price > 0;
+      allow delete: if isSignedIn() && (resource.data.sellerId == request.auth.uid || isModerator());
+    }
+
+    // Conversations & messages: only participants can read or send
+    match /conversations/{conversationId} {
+      allow read: if isSignedIn()
+        && (resource.data.buyerId == request.auth.uid || resource.data.sellerId == request.auth.uid);
+      allow create: if isSignedIn()
+        && (request.resource.data.buyerId == request.auth.uid || request.resource.data.sellerId == request.auth.uid);
+      allow update: if isSignedIn()
+        && (resource.data.buyerId == request.auth.uid || resource.data.sellerId == request.auth.uid);
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn()
+          && (get(/databases/$(database)/documents/conversations/$(conversationId)).data.buyerId == request.auth.uid
+              || get(/databases/$(database)/documents/conversations/$(conversationId)).data.sellerId == request.auth.uid);
+        allow create: if isSignedIn()
+          && request.resource.data.senderId == request.auth.uid
+          && (get(/databases/$(database)/documents/conversations/$(conversationId)).data.buyerId == request.auth.uid
+              || get(/databases/$(database)/documents/conversations/$(conversationId)).data.sellerId == request.auth.uid);
+      }
+    }
+
+    // Student verification requests: restricted to requester and moderators only
+    match /verificationRequests/{requestId} {
+      allow read: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isModerator());
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'Under review';
+      allow update: if isModerator();
+      allow delete: if false;
+    }
+
+    // Reviews
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isSignedIn()
+        && request.resource.data.reviewerId == request.auth.uid
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5;
+      allow update, delete: if false;
+    }
+
+    // Reports
+    match /reports/{reportId} {
+      allow read: if isModerator();
+      allow create: if isSignedIn() && request.resource.data.reporterId == request.auth.uid;
+      allow update: if isModerator();
+    }
+  }
+}

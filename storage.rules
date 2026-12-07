@@ -1,0 +1,34 @@
+rules_version = '2';
+
+// LoopLane Firebase Storage Security Rules (Phase 2)
+// Restricts listing uploads by file type/size and locks student verification proof to owner + moderators.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isModerator() {
+      return isSignedIn() && request.auth.token.moderator == true;
+    }
+
+    // Listing images: public read, owner write (images only, max 2 MB)
+    match /listings/{userId}/{fileName} {
+      allow read: if true;
+      allow write: if isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.size <= 2 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Verification documents: strictly restricted to owner upload & moderator read (max 5 MB)
+    match /verification/{userId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isModerator());
+      allow write: if isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.size <= 5 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*')
+            || request.resource.contentType == 'application/pdf');
+    }
+  }
+}
